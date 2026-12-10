@@ -5,11 +5,12 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
-  Check, Download, Loader2, Mail, MailCheck, MessageCircle, Phone, QrCode, RotateCcw, Search, Star, Trash2, X,
+  Check, Download, Loader2, Mail, MailCheck, MessageCircle, Phone, QrCode, RotateCcw, Search, Star, Trash2,
+  UserCheck, UserX, X,
 } from 'lucide-react'
 import {
   SECTOR_LABELS, STATUS_LABELS, attendanceLabel, deleteRegistration, getRegistrations, resendAccess,
-  setRegistrationStatus, updateRegistration, waNumber,
+  setAttendance, setRegistrationStatus, updateRegistration, waNumber,
   type AdminEvent, type EventSector, type RegistrationList, type RegistrationRow, type RegistrationStatus,
 } from '@/lib/api-eventos'
 
@@ -19,6 +20,8 @@ interface Filters {
   sector: string
   q: string
   vip: boolean
+  /** yes = asistieron; no = no asistieron */
+  attended: string
   page: number
 }
 
@@ -81,7 +84,7 @@ export default function RegistrationsTab({
   const navigate = (patch: Partial<Record<keyof Filters, string>>) => {
     const merged = {
       status: filters.status, part: filters.part, sector: filters.sector, q,
-      vip: filters.vip ? 'true' : '', page: '1', ...patch,
+      vip: filters.vip ? 'true' : '', attended: filters.attended, page: '1', ...patch,
     }
     const qs = new URLSearchParams()
     for (const [k, v] of Object.entries(merged)) if (v && !(k === 'page' && v === '1')) qs.set(k, v)
@@ -121,6 +124,29 @@ export default function RegistrationsTab({
         )
       } else {
         toast.success(`${res.updated} actualizada${res.updated === 1 ? '' : 's'}${status === 'REJECTED' ? ' (sin aviso a la persona)' : ''}`)
+      }
+    })
+  }
+
+  /** El escáner no registró a todos: el equipo marca después quién asistió */
+  const changeAttendance = (ids: string[], attended: boolean) => {
+    if (!attended) {
+      const ok = confirm(
+        `¿Quitar la asistencia de ${ids.length === 1 ? 'esta persona' : `${ids.length} personas`}?\n\n` +
+          'Se borran todos sus ingresos, también los escaneados en la puerta.',
+      )
+      if (!ok) return Promise.resolve()
+    }
+    return run(`att-${attended}-${ids.join()}`, async () => {
+      const res = await setAttendance(event.id, ids, attended, token)
+      setSelected(new Set())
+      if (attended) {
+        toast.success(
+          `${res.updated} marcada${res.updated === 1 ? '' : 's'} como asistió` +
+            (res.skipped ? ` · ${res.skipped} sin aprobar, no se marcaron` : ''),
+        )
+      } else {
+        toast.success(`Asistencia quitada a ${res.updated}`)
       }
     })
   }
@@ -167,6 +193,19 @@ export default function RegistrationsTab({
         ))}
         <button onClick={() => navigate({ vip: filters.vip ? '' : 'true' })} className={chip(filters.vip)}>
           <Star size={11} className="inline -mt-0.5 mr-1" /> VIP
+        </button>
+        <span className="mx-1 h-5 w-px bg-[var(--color-border)]" aria-hidden />
+        <button
+          onClick={() => navigate({ attended: filters.attended === 'yes' ? '' : 'yes', status: 'APPROVED' })}
+          className={chip(filters.attended === 'yes')}
+        >
+          <UserCheck size={11} className="inline -mt-0.5 mr-1" /> Asistieron ({s.attended})
+        </button>
+        <button
+          onClick={() => navigate({ attended: filters.attended === 'no' ? '' : 'no', status: 'APPROVED' })}
+          className={chip(filters.attended === 'no')}
+        >
+          <UserX size={11} className="inline -mt-0.5 mr-1" /> No asistieron ({s.noShow})
         </button>
       </div>
 
@@ -216,6 +255,15 @@ export default function RegistrationsTab({
           <button onClick={() => changeStatus([...selected], 'PENDING')} disabled={!!working}
             className="rounded-lg bg-white/15 px-3 py-1.5 font-semibold hover:bg-white/25 disabled:opacity-50">
             Volver a pendiente
+          </button>
+          <span className="mx-1 h-5 w-px bg-white/30" aria-hidden />
+          <button onClick={() => changeAttendance([...selected], true)} disabled={!!working}
+            className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 font-semibold text-primary hover:bg-white/90 disabled:opacity-50">
+            <UserCheck size={14} /> Asistió
+          </button>
+          <button onClick={() => changeAttendance([...selected], false)} disabled={!!working}
+            className="rounded-lg bg-white/15 px-3 py-1.5 font-semibold hover:bg-white/25 disabled:opacity-50">
+            Quitar asistencia
           </button>
           <button onClick={() => setSelected(new Set())} className="rounded-lg px-2 py-1.5 hover:bg-white/15" aria-label="Quitar selección">
             <X size={16} />
@@ -304,7 +352,11 @@ export default function RegistrationsTab({
                       {attendanceLabel(event, r.attendance)}
                       {r.checkIns.length > 0 && (
                         <p className="mt-0.5 font-semibold text-emerald-700">
-                          Ingresó: {r.checkIns.map((c) => (c.part === 'DAY' ? 'jornada' : 'gala')).join(' y ')}
+                          {r.checkIns.every((c) => c.method === 'post') ? 'Asistió' : 'Ingresó'}:{' '}
+                          {r.checkIns.map((c) => (c.part === 'DAY' ? 'jornada' : 'gala')).join(' y ')}
+                          {r.checkIns.every((c) => c.method === 'post') && (
+                            <span className="font-normal text-[var(--color-text-muted)]"> · marcado después</span>
+                          )}
                         </p>
                       )}
                     </td>
@@ -343,6 +395,20 @@ export default function RegistrationsTab({
                           <button onClick={() => changeStatus([r.id], 'PENDING')} disabled={!!working} title="Volver a pendiente"
                             className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] disabled:opacity-40">
                             <RotateCcw size={15} />
+                          </button>
+                        )}
+                        {r.status === 'APPROVED' && (
+                          <button
+                            onClick={() => changeAttendance([r.id], r.checkIns.length === 0)}
+                            disabled={!!working}
+                            title={r.checkIns.length === 0 ? 'Marcar que asistió' : 'Quitar asistencia'}
+                            className={`rounded-lg p-1.5 disabled:opacity-40 ${
+                              r.checkIns.length === 0
+                                ? 'text-[var(--color-text-muted)] hover:bg-emerald-50 hover:text-emerald-700'
+                                : 'text-emerald-700 hover:bg-[var(--color-surface-2)]'
+                            }`}
+                          >
+                            {r.checkIns.length === 0 ? <UserCheck size={15} /> : <UserX size={15} />}
                           </button>
                         )}
                         {r.status === 'APPROVED' && (

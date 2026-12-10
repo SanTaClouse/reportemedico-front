@@ -91,6 +91,10 @@ export interface EventStats {
   pendingEvening: number
   checkedInDay: number
   checkedInEvening: number
+  /** Aprobados con al menos un ingreso (escaneado o marcado después del evento) */
+  attended: number
+  /** Aprobados sin ningún ingreso */
+  noShow: number
   bySector: { sector: EventSector; count: number }[]
 }
 
@@ -127,7 +131,8 @@ export interface RegistrationRow {
   specialty: { name: string } | null
   specialtyOther: string | null
   doctor: { id: string; slug: string; plan: string } | null
-  checkIns: { part: EventPart; createdAt: string }[]
+  /** method: qr | manual (en la puerta) | post (marcado después del evento) */
+  checkIns: { part: EventPart; createdAt: string; method: string }[]
 }
 
 export interface RegistrationList {
@@ -305,10 +310,16 @@ export const updateEventAdmin = (id: string, data: Record<string, unknown>, toke
 
 export function getRegistrations(
   id: string,
-  f: { status?: string; sector?: string; part?: string; q?: string; vip?: boolean; tests?: boolean; page?: number; limit?: number },
+  f: {
+    status?: string; sector?: string; part?: string; q?: string; vip?: boolean; tests?: boolean
+    /** yes | no */
+    attended?: string
+    page?: number; limit?: number
+  },
   token: string,
 ) {
   const qs = new URLSearchParams()
+  if (f.attended) qs.set('attended', f.attended)
   if (f.status) qs.set('status', f.status)
   if (f.sector) qs.set('sector', f.sector)
   if (f.part) qs.set('part', f.part)
@@ -342,6 +353,127 @@ export const resendAccess = (id: string, regId: string, token: string) =>
     method: 'POST',
     token,
   })
+
+/** Asistencia marcada después del evento (el escáner no registró a todos) */
+export const setAttendance = (id: string, ids: string[], attended: boolean, token: string) =>
+  apiFetch<{ updated: number; skipped: number; checkIns: number }>(`/admin/events/${id}/registrations/attendance`, {
+    method: 'POST',
+    body: JSON.stringify({ ids, attended }),
+    token,
+  })
+
+// Comunicación posterior al evento
+export type MessageAudience = 'ATTENDED' | 'NO_SHOW' | 'ALL'
+export type MessageStatus = 'DRAFT' | 'SENDING' | 'SENT'
+
+export const AUDIENCE_LABELS: Record<MessageAudience, string> = {
+  ATTENDED: 'Asistieron',
+  NO_SHOW: 'No asistieron',
+  ALL: 'Todos los aprobados',
+}
+
+export interface MessageContent {
+  subject: string
+  body: string
+  ctaLabel: string | null
+  ctaUrl: string | null
+}
+
+export interface EventMessage extends MessageContent {
+  id: string
+  eventId: string
+  audience: MessageAudience
+  whatsappText: string | null
+  status: MessageStatus
+  createdByName: string | null
+  sendStartedAt: string | null
+  sentAt: string | null
+  createdAt: string
+  updatedAt: string
+  counts: {
+    audience: number
+    optedOut: number
+    emailSent: number
+    emailQueued: number
+    emailFailed: number
+    whatsapp: number
+    /** Del público actual, a quién todavía no le salió el correo */
+    notYetEmailed: number
+  }
+}
+
+export interface MessageRecipient {
+  id: string
+  firstName: string
+  lastName: string
+  email: string
+  phone: string
+  waNumber: string
+  sector: EventSector
+  institution: string | null
+  isVip: boolean
+  emailOptOutAt: string | null
+  checkIns: { part: EventPart; method: string }[]
+  delivery: {
+    emailSentAt: string | null
+    emailQueued: boolean
+    emailError: string | null
+    whatsappAt: string | null
+    whatsappByName: string | null
+  } | null
+}
+
+export const getMessages = (id: string, token: string) =>
+  apiFetch<EventMessage[]>(`/admin/events/${id}/messages`, { token, cache: 'no-store' })
+
+export const createMessage = (
+  id: string,
+  data: MessageContent & { audience: MessageAudience; whatsappText: string | null },
+  token: string,
+) => apiFetch<EventMessage>(`/admin/events/${id}/messages`, { method: 'POST', body: JSON.stringify(data), token })
+
+export const updateMessage = (id: string, msgId: string, data: Partial<MessageContent & { audience: MessageAudience; whatsappText: string | null }>, token: string) =>
+  apiFetch<EventMessage>(`/admin/events/${id}/messages/${msgId}`, { method: 'PATCH', body: JSON.stringify(data), token })
+
+export const deleteMessage = (id: string, msgId: string, token: string) =>
+  apiFetch<{ deleted: true }>(`/admin/events/${id}/messages/${msgId}`, { method: 'DELETE', token })
+
+export const previewMessage = (id: string, data: MessageContent, token: string) =>
+  apiFetch<{ subject: string; html: string }>(`/admin/events/${id}/messages/preview`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+    token,
+  })
+
+export const testMessage = (id: string, data: MessageContent & { to: string }, token: string) =>
+  apiFetch<{ sent: boolean; smtp: boolean; to: string }>(`/admin/events/${id}/messages/test`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+    token,
+  })
+
+export const sendMessage = (id: string, msgId: string, token: string) =>
+  apiFetch<{ queued: number; smtp: boolean }>(`/admin/events/${id}/messages/${msgId}/send`, { method: 'POST', token })
+
+export const getMessageRecipients = (id: string, msgId: string, token: string) =>
+  apiFetch<MessageRecipient[]>(`/admin/events/${id}/messages/${msgId}/recipients`, { token, cache: 'no-store' })
+
+export const recordWhatsapp = (id: string, msgId: string, regId: string, token: string) =>
+  apiFetch<{ whatsappAt: string; whatsappByName: string | null }>(
+    `/admin/events/${id}/messages/${msgId}/recipients/${regId}/whatsapp`,
+    { method: 'POST', token },
+  )
+
+export const clearWhatsapp = (id: string, msgId: string, regId: string, token: string) =>
+  apiFetch<{ ok: true }>(`/admin/events/${id}/messages/${msgId}/recipients/${regId}/whatsapp`, { method: 'DELETE', token })
+
+/** Reemplaza {nombre} y {evento} — igual que el back */
+export const fillPlaceholders = (s: string, firstName: string, eventName: string) =>
+  s.replace(/\{\s*nombre\s*\}/gi, firstName).replace(/\{\s*evento\s*\}/gi, eventName)
+
+/** Baja pública de los correos del evento */
+export const unsubscribeFromEvent = (token: string) =>
+  apiFetch<{ ok: true; eventName: string }>('/events/unsubscribe', { method: 'POST', body: JSON.stringify({ token }) })
 
 // Pruebas
 export const createTestRegistration = (

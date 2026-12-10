@@ -7,9 +7,10 @@ import { ExternalLink, FileText, Radio, ScanLine } from 'lucide-react'
 import AdminLoadError from '@/components/admin/AdminLoadError'
 import EventVolumeAlert from '@/components/admin/EventVolumeAlert'
 import {
-  SECTOR_LABELS, daysUntilEvent, formatDate, getEventAdmin, getRegistrations, getStaff,
+  SECTOR_LABELS, daysUntilEvent, formatDate, getEventAdmin, getMessages, getRegistrations, getStaff,
   type AdminEvent, type RegistrationList,
 } from '@/lib/api-eventos'
+import CommunicateTab from './CommunicateTab'
 import RegistrationsTab from './RegistrationsTab'
 import SettingsTab from './SettingsTab'
 import StaffTab from './StaffTab'
@@ -17,6 +18,7 @@ import TestsTab from './TestsTab'
 
 const TABS = [
   { key: 'inscritos', label: 'Inscritos' },
+  { key: 'comunicar', label: 'Comunicar' },
   { key: 'configuracion', label: 'Configuración' },
   { key: 'personal', label: 'Personal de puerta' },
   { key: 'pruebas', label: 'Pruebas' },
@@ -25,7 +27,11 @@ type Tab = (typeof TABS)[number]['key']
 
 interface Props {
   params: { id: string }
-  searchParams: { tab?: string; status?: string; part?: string; sector?: string; q?: string; vip?: string; page?: string }
+  searchParams: {
+    tab?: string; status?: string; part?: string; sector?: string; q?: string; vip?: string; attended?: string; page?: string
+    /** Comunicar: el mensaje abierto */
+    msg?: string
+  }
 }
 
 const EMPTY: RegistrationList = { items: [], total: 0, page: 1, limit: 50 }
@@ -59,13 +65,15 @@ export default async function AdminEventoPage({ params, searchParams }: Props) {
     sector: searchParams.sector ?? '',
     q: searchParams.q ?? '',
     vip: searchParams.vip === 'true',
+    attended: searchParams.attended === 'yes' || searchParams.attended === 'no' ? searchParams.attended : '',
     page: Number(searchParams.page ?? 1) || 1,
   }
 
-  const [registrations, staff, tests] = await Promise.all([
+  const [registrations, staff, tests, messages] = await Promise.all([
     tab === 'inscritos' ? getRegistrations(event.id, { ...filters, limit: 50 }, token).catch(() => EMPTY) : EMPTY,
     tab === 'personal' ? getStaff(token).catch(() => []) : [],
     tab === 'pruebas' ? getRegistrations(event.id, { tests: true, limit: 50 }, token).catch(() => EMPTY) : EMPTY,
+    tab === 'comunicar' ? getMessages(event.id, token).catch(() => null) : [],
   ])
 
   const s = event.stats
@@ -74,7 +82,11 @@ export default async function AdminEventoPage({ params, searchParams }: Props) {
     { label: 'Pendientes', value: s.pending, sub: 'por revisar', highlight: s.pending > 0 },
     { label: `Aprobados · ${event.dayTitle}`, value: s.approvedDay, sub: event.dayCapacity ? `de ${event.dayCapacity} de cupo` : '' },
     { label: `Aprobados · ${event.eveningTitle}`, value: s.approvedEvening, sub: event.eveningCapacity ? `de ${event.eveningCapacity} de cupo` : '' },
-    { label: 'Ingresaron', value: s.checkedInDay + s.checkedInEvening, sub: `${s.checkedInDay} jornada · ${s.checkedInEvening} gala` },
+    {
+      label: 'Asistieron',
+      value: s.attended,
+      sub: `${s.checkedInDay} jornada · ${s.checkedInEvening} gala · ${s.noShow} no vinieron`,
+    },
   ]
 
   return (
@@ -165,6 +177,12 @@ export default async function AdminEventoPage({ params, searchParams }: Props) {
         {tab === 'inscritos' && (
           <RegistrationsTab event={event} list={registrations} filters={filters} token={token} />
         )}
+        {tab === 'comunicar' &&
+          (messages ? (
+            <CommunicateTab event={event} messages={messages} openId={searchParams.msg ?? null} token={token} />
+          ) : (
+            <AdminLoadError what="los mensajes" detail="La API no respondió" />
+          ))}
         {tab === 'configuracion' && <SettingsTab event={event} token={token} />}
         {tab === 'personal' && <StaffTab staff={staff} token={token} />}
         {tab === 'pruebas' && <TestsTab event={event} tests={tests.items} token={token} />}
