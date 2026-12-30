@@ -3,6 +3,8 @@
  * Mismo patrón: funciones tipadas sobre apiFetch, token JWT del admin (rm_token).
  */
 
+import { fetchWithRetry } from './fetch-retry'
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
 
 type FetchOptions = RequestInit & { token?: string }
@@ -14,11 +16,7 @@ async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T>
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...init.headers,
   }
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers,
-    signal: init.signal ?? AbortSignal.timeout(10000),
-  })
+  const res = await fetchWithRetry(`${API_URL}${path}`, { ...init, headers }, 10000)
   if (!res.ok) {
     const body = await res.json().catch(() => ({ message: '' }))
     throw new Error(body.message || `Error ${res.status}`)

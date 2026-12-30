@@ -4,6 +4,8 @@
  * el admin y el escáner.
  */
 
+import { fetchWithRetry } from './fetch-retry'
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://reportemedico.com'
 
@@ -19,12 +21,7 @@ async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T>
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...init.headers,
   }
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers,
-    // 8 s: si la API está reiniciando, mejor fallar rápido y ofrecer reintentar
-    signal: init.signal ?? AbortSignal.timeout(8000),
-  })
+  const res = await fetchWithRetry(`${API_URL}${path}`, { ...init, headers }, 8000)
   if (!res.ok) {
     const body = await res.json().catch(() => ({ message: '' }))
     const msg = Array.isArray(body.message) ? body.message[0] : body.message
@@ -399,6 +396,8 @@ export interface EventMessage extends MessageContent {
     whatsapp: number
     /** Del público actual, a quién todavía no le salió el correo */
     notYetEmailed: number
+    /** Motivo exacto que dio el servidor de correo, agrupado */
+    failReasons: { error: string; count: number }[]
   }
 }
 
@@ -446,14 +445,20 @@ export const previewMessage = (id: string, data: MessageContent, token: string) 
   })
 
 export const testMessage = (id: string, data: MessageContent & { to: string }, token: string) =>
-  apiFetch<{ sent: boolean; smtp: boolean; to: string }>(`/admin/events/${id}/messages/test`, {
+  apiFetch<{ sent: boolean; error: string | null; smtp: boolean; to: string }>(`/admin/events/${id}/messages/test`, {
     method: 'POST',
     body: JSON.stringify(data),
     token,
   })
 
 export const sendMessage = (id: string, msgId: string, token: string) =>
-  apiFetch<{ queued: number; smtp: boolean }>(`/admin/events/${id}/messages/${msgId}/send`, { method: 'POST', token })
+  apiFetch<{ queued: number; smtp: boolean }>(`/admin/events/${id}/messages/${msgId}/send`, {
+    method: 'POST',
+    token,
+    // Más margen que el resto: si el servidor se está despertando, cortar a los 8 s
+    // daba error aunque el envío igual se encolaba
+    signal: AbortSignal.timeout(30000),
+  })
 
 export const getMessageRecipients = (id: string, msgId: string, token: string) =>
   apiFetch<MessageRecipient[]>(`/admin/events/${id}/messages/${msgId}/recipients`, { token, cache: 'no-store' })

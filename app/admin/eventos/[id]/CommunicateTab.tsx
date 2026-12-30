@@ -278,7 +278,7 @@ function MessagePanel({ event, message, token }: { event: AdminEvent; message: E
       const res = await testMessage(event.id, { ...content(), to: testTo.trim() }, token)
       if (!res.smtp) toast.warning('SMTP no configurado: el correo no salió (modo local).')
       else if (res.sent) toast.success(`Prueba enviada a ${res.to}`)
-      else toast.error('El servidor de correo no aceptó el envío')
+      else toast.error(`El servidor de correo no aceptó el envío: ${res.error ?? 'sin detalle'}`, { duration: 15000 })
     })
 
   const toSend = isDraft ? null : c.notYetEmailed
@@ -294,10 +294,21 @@ function MessagePanel({ event, message, token }: { event: AdminEvent; message: E
     if (!ok) return
     void run('send', async () => {
       if (isDraft && dirty) await save()
-      const res = await sendMessage(event.id, message.id, token)
-      if (!res.smtp) toast.warning('SMTP no configurado: los correos quedan como no enviados (modo local).')
-      else toast.success(`${res.queued} correo${res.queued === 1 ? '' : 's'} en camino`)
-      router.refresh()
+      try {
+        const res = await sendMessage(event.id, message.id, token)
+        if (!res.smtp) toast.warning('SMTP no configurado en el servidor: los correos no salen.')
+        else toast.success(`${res.queued} correo${res.queued === 1 ? '' : 's'} en camino`)
+      } catch (e) {
+        // Sin respuesta a tiempo el envío pudo haberse encolado igual: no es seguro que falló.
+        // Volver a tocar "Enviar" no duplica (a nadie le llega dos veces).
+        if ((e as Error).name === 'TimeoutError' || /abort|timeout/i.test((e as Error).message)) {
+          toast.warning('El servidor tardó en responder. Revisa los números en unos segundos antes de volver a enviar.', {
+            duration: 12000,
+          })
+        } else throw e
+      } finally {
+        router.refresh()
+      }
     })
   }
 
@@ -455,6 +466,24 @@ function MessagePanel({ event, message, token }: { event: AdminEvent; message: E
             )
           )}
         </div>
+        {c.failReasons.length > 0 && (
+          <div className="mt-4 rounded-lg border border-red-300 bg-red-50 p-3 text-sm dark:border-red-500/30 dark:bg-red-500/10">
+            <p className="font-semibold text-red-800 dark:text-red-300">
+              {c.emailQueued > 0 ? 'Algunos correos fueron rechazados y se reintentan cada 10 minutos.' : 'Correos que no salieron:'}
+            </p>
+            <ul className="mt-1 space-y-1 text-xs text-[var(--color-text-secondary)]">
+              {c.failReasons.map((r) => (
+                <li key={r.error}>
+                  <strong>{r.count}</strong> · <span className="font-mono break-all">{r.error}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+              Es el motivo que dio el servidor de correo (Brevo). Un tope diario se resuelve al día siguiente con «Enviar a
+              los que faltan»; un remitente o cuenta bloqueada se resuelve en el panel de Brevo.
+            </p>
+          </div>
+        )}
         {!isDraft && toSend ? (
           <p className="mt-2 text-xs text-[var(--color-text-muted)]">
             «Faltan» son quienes entraron al público después del envío (por ejemplo, marcados como asistentes más tarde) o
